@@ -27,7 +27,7 @@ ISHLU_HOT_PRIVKEY_HEX = settings.ishlu_hot_privkey_hex
 ISHLU_COLD_PUBKEY_HEX = settings.ishlu_cold_pubkey_hex
 
 BLOCKSTREAM_API = (
-    "https://blockstream.info/testnet/api"
+    "https://mempool.space/testnet4/api"
     if NETWORK == "testnet"
     else "https://blockstream.info/api"
 )
@@ -116,7 +116,7 @@ async def check_deposit(address: str, expected_sats: int) -> dict:
                 "confirmed": confirmed,
                 "tx_count": tx_count,
                 "sufficient": balance_sats >= expected_sats,
-                "explorer_url": f"https://mempool.space/{'testnet/' if NETWORK == 'testnet' else ''}address/{address}",
+                "explorer_url": f"https://mempool.space/{'testnet4/' if NETWORK == 'testnet' else ''}address/{address}",
             }
     except Exception as e:
         logger.error(f"Deposit check failed for {address}: {e}")

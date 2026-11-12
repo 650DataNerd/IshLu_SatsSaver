@@ -137,7 +137,7 @@ async def create_deposit_address(
 
     from services.multisig_service import NETWORK
     explorer = (
-        f"https://mempool.space/testnet/address/{multisig['address']}"
+        f"https://mempool.space/testnet4/address/{multisig['address']}"
         if NETWORK == "testnet"
         else f"https://mempool.space/address/{multisig['address']}"
     )
