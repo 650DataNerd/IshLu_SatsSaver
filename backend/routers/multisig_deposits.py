@@ -105,13 +105,30 @@ async def create_deposit_address(
         )
 
     # Save to database — linked to user, not yet a loan
-    supabase.table("transactions").insert({
-        "user_id": user["id"],
-        "type": "multisig_deposit",
-        "amount_sats": req.collateral_sats,
-        "status": "pending",
-        "payment_hash": multisig["address"],  # address as identifier
-    }).execute()
+    existing = supabase.table("transactions")\
+        .select("id, status")\
+        .eq("payment_hash", multisig["address"])\
+        .eq("user_id", user["id"])\
+        .eq("type", "multisig_deposit")\
+        .execute()
+
+    if not existing.data:
+        supabase.table("transactions").insert({
+            "user_id": user["id"],
+            "type": "multisig_deposit",
+            "amount_sats": req.collateral_sats,
+            "status": "pending",
+            "payment_hash": multisig["address"],
+        }).execute()
+    elif existing.data[0]["status"] == "settled":
+        raise HTTPException(
+            status_code=409,
+            detail="This deposit address was already credited."
+        )
+    else:
+        supabase.table("transactions")\
+            .update({"amount_sats": req.collateral_sats})\
+            .eq("id", existing.data[0]["id"]).execute()
 
     # Save pubkey if not already stored
     supabase.table("users").update({
