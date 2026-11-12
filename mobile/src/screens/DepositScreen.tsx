@@ -1,75 +1,77 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  View, Text, StyleSheet, TextInput,
-  TouchableOpacity, Alert, ActivityIndicator,
-  ScrollView, Share, Clipboard
+  View, Text, StyleSheet, TextInput, TouchableOpacity,
+  Alert, ActivityIndicator, ScrollView, Share, Clipboard
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import * as SecureStore from 'expo-secure-store';
 import { COLORS, SPACING, RADIUS } from '../constants/theme';
 import { api } from '../services/api';
 
 export const DepositScreen = ({ navigation }: any) => {
   const [amountSats, setAmountSats] = useState('100000');
-  const [invoice, setInvoice] = useState('');
-  const [paymentHash, setPaymentHash] = useState('');
+  const [pubkey, setPubkey] = useState('');
+  const [address, setAddress] = useState('');
+  const [network, setNetwork] = useState('');
   const [loading, setLoading] = useState(false);
-  const [verifying, setVerifying] = useState(false);
-  const [paid, setPaid] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [credited, setCredited] = useState(false);
 
-  const QUICK_AMOUNTS = [100000, 500000, 1000000, 5000000];
+  useEffect(() => {
+    const initKeys = async () => {
+      try {
+        const stored = await SecureStore.getItemAsync('btc_pubkey');
+        if (stored) { setPubkey(stored); return; }
+        const res = await api.post('/multisig/setup-keys');
+        if (res.data.private_key) {
+          await SecureStore.setItemAsync('btc_privkey', res.data.private_key);
+        }
+        await SecureStore.setItemAsync('btc_pubkey', res.data.public_key);
+        setPubkey(res.data.public_key);
+      } catch {
+        Alert.alert('Error', 'Could not set up your Bitcoin keys. Try again.');
+      }
+    };
+    initKeys();
+  }, []);
 
-  const handleCreateInvoice = async () => {
+  const handleCreate = async () => {
     const sats = parseInt(amountSats);
-    if (sats < 100000) {
+    if (!sats || sats < 100000) {
       Alert.alert('Minimum deposit is 100,000 sats');
       return;
     }
     setLoading(true);
     try {
-      const res = await api.post('/deposits/lightning/invoice', {
-        amount_sats: sats,
-        memo: 'IshLu BTC Deposit',
+      const res = await api.post('/multisig/create-deposit-address', {
+        collateral_sats: sats,
+        user_pubkey: pubkey,
       });
-      setInvoice(res.data.bolt11);
-      setPaymentHash(res.data.payment_hash);
+      setAddress(res.data.multisig_address);
+      setNetwork(res.data.network);
     } catch (e: any) {
-      Alert.alert('Error', e.response?.data?.detail || 'Could not create invoice');
+      Alert.alert('Error', e.response?.data?.detail || 'Could not create address');
     } finally {
       setLoading(false);
     }
   };
 
-  const handleShare = () => {
-    Share.share({
-      message: invoice,
-      title: 'IshLu Lightning Invoice',
-    });
-  };
-
-  const handleCopy = () => {
-    Clipboard.setString(invoice);
-    Alert.alert('Copied!', 'Paste this in your Lightning wallet to pay');
-  };
-
-  const handleVerify = async () => {
-    if (!paymentHash) return;
-    setVerifying(true);
+  const handleCheck = async () => {
+    setChecking(true);
     try {
-      const res = await api.get(`/deposits/lightning/verify/${paymentHash}`);
-      if (res.data.paid) {
-        setPaid(true);
-        Alert.alert(
-          '₿ Bitcoin Received!',
-          `${res.data.amount_sats?.toLocaleString()} sats added to your collateral vault.`,
-          [{ text: 'Get a Loan →', onPress: () => navigation.navigate('Loan') }]
-        );
+      const res = await api.get(`/multisig/check-deposit/${address}?expected_sats=${parseInt(amountSats)}`);
+      if (res.data.confirmed) {
+        setCredited(true);
+        Alert.alert('Bitcoin confirmed', res.data.message, [
+          { text: 'Get a Loan', onPress: () => navigation.navigate('Loan') },
+        ]);
       } else {
-        Alert.alert('Not yet', 'Payment not received. Try again in a moment.');
+        Alert.alert('Not confirmed yet', 'Bitcoin takes about 10 minutes to confirm. Try again shortly.');
       }
     } catch {
-      Alert.alert('Error', 'Could not verify payment');
+      Alert.alert('Error', 'Could not check the deposit');
     } finally {
-      setVerifying(false);
+      setChecking(false);
     }
   };
 
@@ -77,125 +79,77 @@ export const DepositScreen = ({ navigation }: any) => {
     <SafeAreaView style={styles.container} edges={['top']}>
       <ScrollView showsVerticalScrollIndicator={false}>
         <View style={styles.body}>
-
           <TouchableOpacity onPress={() => navigation.goBack()} style={styles.back}>
             <Text style={styles.backText}>← Back</Text>
           </TouchableOpacity>
 
           <Text style={styles.title}>Deposit Bitcoin</Text>
           <Text style={styles.sub}>
-            Deposit via Lightning Network. Sats become collateral for your loan.
+            Send Bitcoin on-chain to a secure 2-of-3 multisig address. It becomes your loan collateral.
           </Text>
 
-          {!invoice ? (
+          {network === 'testnet' && (
+            <View style={styles.testnetBanner}>
+              <Text style={styles.testnetText}>
+                TESTNET MODE: coins have no value. Do not send real Bitcoin.
+              </Text>
+            </View>
+          )}
+
+          {!address ? (
             <>
-              <View style={styles.amountCard}>
+              <View style={styles.card}>
                 <Text style={styles.label}>AMOUNT TO DEPOSIT</Text>
                 <View style={styles.inputRow}>
-                  <Text style={styles.inputPrefix}>₿</Text>
+                  <Text style={styles.prefix}>₿</Text>
                   <TextInput
                     style={styles.input}
                     value={amountSats}
                     onChangeText={setAmountSats}
                     keyboardType="numeric"
-                    placeholder="100000"
                     placeholderTextColor={COLORS.text3}
                   />
-                  <Text style={styles.inputSuffix}>sats</Text>
-                </View>
-
-                <View style={styles.quickRow}>
-                  {QUICK_AMOUNTS.map((a) => (
-                    <TouchableOpacity
-                      key={a}
-                      style={[styles.quickChip, parseInt(amountSats) === a && styles.quickChipActive]}
-                      onPress={() => setAmountSats(String(a))}
-                    >
-                      <Text style={[styles.quickChipText, parseInt(amountSats) === a && styles.quickChipTextActive]}>
-                        {a >= 1000000 ? `${a / 1000000}M` : `${a / 1000}K`}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-
-                <View style={styles.previewCard}>
-                  <Text style={styles.previewLabel}>Loan capacity after deposit</Text>
-                  <Text style={styles.previewVal}>
-                    KES {Math.round((parseInt(amountSats || '0') / 7.5) * 0.67).toLocaleString()}
-                  </Text>
+                  <Text style={styles.suffix}>sats</Text>
                 </View>
               </View>
-
               <TouchableOpacity
-                style={styles.btn}
-                onPress={handleCreateInvoice}
-                disabled={loading}
+                style={[styles.btn, (!pubkey || loading) && { opacity: 0.5 }]}
+                onPress={handleCreate}
+                disabled={!pubkey || loading}
               >
                 {loading
                   ? <ActivityIndicator color="#000" />
-                  : <Text style={styles.btnText}>Generate Invoice →</Text>
-                }
+                  : <Text style={styles.btnText}>Get Deposit Address →</Text>}
               </TouchableOpacity>
             </>
           ) : (
             <>
-              {/* Invoice card */}
-              <View style={styles.invoiceCard}>
-                <Text style={styles.invoiceLabel}>LIGHTNING INVOICE</Text>
-                <Text style={styles.invoiceAmount}>
-                  {parseInt(amountSats).toLocaleString()} sats
-                </Text>
-                <Text style={styles.invoiceText} numberOfLines={3}>
-                  {invoice}
-                </Text>
+              <View style={styles.card}>
+                <Text style={styles.label}>SEND {parseInt(amountSats).toLocaleString()} SATS TO</Text>
+                <Text style={styles.address}>{address}</Text>
               </View>
-
-              {/* Primary action */}
-              <TouchableOpacity style={styles.shareBtn} onPress={handleShare}>
-                <Text style={styles.shareBtnText}>⚡ Open in Wallet App</Text>
-                <Text style={styles.shareBtnSub}>Share to Blink, Phoenix, Muun or any wallet</Text>
+              <TouchableOpacity style={styles.btn} onPress={() => Share.share({ message: address })}>
+                <Text style={styles.btnText}>Share Address</Text>
               </TouchableOpacity>
-
-              <TouchableOpacity style={styles.copyBtn} onPress={handleCopy}>
-                <Text style={styles.copyBtnText}>📋 Copy Invoice</Text>
-              </TouchableOpacity>
-
               <TouchableOpacity
-                style={[styles.verifyBtn, paid && styles.verifyBtnPaid]}
-                onPress={handleVerify}
-                disabled={verifying || paid}
+                style={styles.secondaryBtn}
+                onPress={() => { Clipboard.setString(address); Alert.alert('Copied'); }}
               >
-                {verifying
-                  ? <ActivityIndicator color="#000" />
-                  : <Text style={styles.verifyBtnText}>
-                      {paid ? '✓ Payment Confirmed' : "I've Paid — Confirm"}
-                    </Text>
-                }
+                <Text style={styles.secondaryText}>Copy Address</Text>
               </TouchableOpacity>
-
               <TouchableOpacity
-                style={styles.newInvoiceBtn}
-                onPress={() => { setInvoice(''); setPaymentHash(''); setPaid(false); }}
+                style={[styles.btn, { backgroundColor: COLORS.green }]}
+                onPress={handleCheck}
+                disabled={checking || credited}
               >
-                <Text style={styles.newInvoiceBtnText}>Generate new invoice</Text>
+                {checking
+                  ? <ActivityIndicator color="#fff" />
+                  : <Text style={[styles.btnText, { color: '#fff' }]}>
+                      {credited ? 'Deposit Confirmed' : 'Check Deposit'}
+                    </Text>}
               </TouchableOpacity>
             </>
           )}
-
-          {/* How it works */}
-          <View style={styles.infoCard}>
-            <Text style={styles.infoTitle}>How it works</Text>
-            {[
-              '1. Generate a Lightning invoice above',
-              '2. Scan QR or copy invoice to your Bitcoin wallet',
-              '3. Pay from Blink, Phoenix, Muun, or any Lightning wallet',
-              '4. Tap "I\'ve Paid" to confirm and credit your sats',
-              '5. Use sats as collateral to get a KES loan',
-            ].map((step, i) => (
-              <Text key={i} style={styles.infoStep}>{step}</Text>
-            ))}
-          </View>
-
         </View>
       </ScrollView>
     </SafeAreaView>
@@ -208,38 +162,18 @@ const styles = StyleSheet.create({
   back: { marginBottom: SPACING.lg },
   backText: { color: COLORS.text3, fontSize: 14 },
   title: { fontSize: 26, fontWeight: '800', color: COLORS.text, marginBottom: 6 },
-  sub: { fontSize: 13, color: COLORS.text2, lineHeight: 20, marginBottom: SPACING.xl },
+  sub: { fontSize: 13, color: COLORS.text2, lineHeight: 20, marginBottom: SPACING.lg },
+  testnetBanner: { backgroundColor: 'rgba(200,146,42,0.12)', borderWidth: 1, borderColor: COLORS.orange, borderRadius: RADIUS.lg, padding: 12, marginBottom: SPACING.md },
+  testnetText: { fontSize: 12, color: COLORS.orangeLight, fontWeight: '600' },
+  card: { backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border, borderRadius: RADIUS.xl, padding: SPACING.md, marginBottom: SPACING.md },
   label: { fontSize: 9, color: COLORS.text3, letterSpacing: 2, marginBottom: SPACING.sm },
-  amountCard: { backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border, borderRadius: RADIUS.xl, padding: SPACING.md, marginBottom: SPACING.md },
-  inputRow: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.bg3, borderWidth: 1, borderColor: COLORS.border, borderRadius: RADIUS.lg, marginBottom: SPACING.md, overflow: 'hidden' },
-  inputPrefix: { fontSize: 18, color: COLORS.orange, paddingHorizontal: 14, borderRightWidth: 1, borderRightColor: COLORS.border, paddingVertical: 12 },
+  inputRow: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.bg3, borderWidth: 1, borderColor: COLORS.border, borderRadius: RADIUS.lg, overflow: 'hidden' },
+  prefix: { fontSize: 18, color: COLORS.orange, paddingHorizontal: 14 },
   input: { flex: 1, fontSize: 22, fontWeight: '700', color: COLORS.text, padding: 12 },
-  inputSuffix: { fontSize: 11, color: COLORS.text3, paddingHorizontal: 12 },
-  quickRow: { flexDirection: 'row', gap: 8, marginBottom: SPACING.md },
-  quickChip: { flex: 1, backgroundColor: COLORS.bg3, borderWidth: 1, borderColor: COLORS.border, borderRadius: RADIUS.lg, padding: 10, alignItems: 'center' },
-  quickChipActive: { backgroundColor: 'rgba(200,146,42,0.15)', borderColor: COLORS.orange },
-  quickChipText: { fontSize: 12, color: COLORS.text2, fontWeight: '600' },
-  quickChipTextActive: { color: COLORS.orange },
-  previewCard: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: 'rgba(200,146,42,0.08)', borderRadius: RADIUS.lg, padding: 12 },
-  previewLabel: { fontSize: 12, color: COLORS.text2 },
-  previewVal: { fontSize: 16, fontWeight: '800', color: COLORS.orangeLight },
-  btn: { backgroundColor: COLORS.orange, borderRadius: RADIUS.lg, padding: 18, alignItems: 'center', marginBottom: SPACING.md },
+  suffix: { fontSize: 11, color: COLORS.text3, paddingHorizontal: 12 },
+  address: { fontSize: 13, color: COLORS.text, fontFamily: 'Courier', lineHeight: 20 },
+  btn: { backgroundColor: COLORS.orange, borderRadius: RADIUS.lg, padding: 16, alignItems: 'center', marginBottom: 10 },
   btnText: { color: '#000', fontWeight: '800', fontSize: 15 },
-  invoiceCard: { backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border, borderRadius: RADIUS.xl, padding: SPACING.md, marginBottom: SPACING.md },
-  invoiceLabel: { fontSize: 9, color: COLORS.text3, letterSpacing: 2, marginBottom: 6 },
-  invoiceAmount: { fontSize: 20, fontWeight: '800', color: COLORS.orangeLight, marginBottom: 10 },
-  invoiceText: { fontSize: 10, color: COLORS.text2, fontFamily: 'Courier', lineHeight: 16 },
-  shareBtn: { backgroundColor: COLORS.orange, borderRadius: RADIUS.lg, padding: 16, alignItems: 'center', marginBottom: 10 },
-  shareBtnText: { color: '#000', fontWeight: '800', fontSize: 15 },
-  shareBtnSub: { color: '#00000077', fontSize: 10, marginTop: 3 },
-  copyBtn: { backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border, borderRadius: RADIUS.lg, padding: 14, alignItems: 'center', marginBottom: 10 },
-  copyBtnText: { color: COLORS.text, fontSize: 13 },
-  verifyBtn: { backgroundColor: COLORS.green, borderRadius: RADIUS.lg, padding: 16, alignItems: 'center', marginBottom: 10 },
-  verifyBtnPaid: { backgroundColor: COLORS.greenDim },
-  verifyBtnText: { color: '#fff', fontWeight: '700', fontSize: 14 },
-  newInvoiceBtn: { borderWidth: 1, borderColor: COLORS.border, borderRadius: RADIUS.lg, padding: 14, alignItems: 'center', marginBottom: SPACING.lg },
-  newInvoiceBtnText: { color: COLORS.text2, fontSize: 13 },
-  infoCard: { backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border, borderRadius: RADIUS.lg, padding: SPACING.md },
-  infoTitle: { fontSize: 13, fontWeight: '700', color: COLORS.text, marginBottom: 10 },
-  infoStep: { fontSize: 12, color: COLORS.text2, lineHeight: 22 },
+  secondaryBtn: { borderWidth: 1, borderColor: COLORS.border, borderRadius: RADIUS.lg, padding: 14, alignItems: 'center', marginBottom: 10 },
+  secondaryText: { color: COLORS.text, fontSize: 13 },
 });
