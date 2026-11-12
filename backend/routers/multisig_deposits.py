@@ -95,7 +95,14 @@ async def create_deposit_address(
         user_pubkey = user_data.data["btc_pubkey"]
 
     # Create multisig address
-    multisig = create_multisig_address(user_pubkey)
+    try:
+        multisig = create_multisig_address(user_pubkey)
+    except Exception as e:
+        logger.exception("Multisig address creation failed")
+        raise HTTPException(
+            status_code=503,
+            detail=f"Multisig setup error: {type(e).__name__}"
+        )
 
     # Save to database — linked to user, not yet a loan
     supabase.table("transactions").insert({
