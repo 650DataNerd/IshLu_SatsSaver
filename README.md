@@ -1,4 +1,4 @@
-# IshLu — Bitcoin-Backed Loans for Africa
+# IshLu - Bitcoin-Backed Loans for Africa
 
 Don't sell your Bitcoin. Get a loan.
 
