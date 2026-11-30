@@ -9,7 +9,7 @@ Keys:
 """
 
 from bitcoinutils.setup import setup
-from bitcoinutils.keys import PrivateKey, PublicKey, P2wshAddress
+from bitcoinutils.keys import PrivateKey, PublicKey, P2wshAddress, P2wpkhAddress
 from bitcoinutils.script import Script
 import httpx
 import secrets
@@ -139,3 +139,16 @@ async def get_utxos(address: str) -> list:
     except Exception as e:
         logger.error(f"UTXO fetch failed for {address}: {e}")
         return []
+
+
+def validate_refund_address(addr: str) -> str:
+    """Accept only native SegWit (P2WPKH) addresses for the current network."""
+    addr = (addr or "").strip().lower()
+    prefix = "tb1q" if NETWORK == "testnet" else "bc1q"
+    if not addr.startswith(prefix) or len(addr) != 42:
+        raise ValueError(f"Refund address must be a native SegWit address starting with {prefix}")
+    try:
+        P2wpkhAddress(address=addr).to_script_pub_key()
+    except Exception:
+        raise ValueError("Refund address is not valid")
+    return addr

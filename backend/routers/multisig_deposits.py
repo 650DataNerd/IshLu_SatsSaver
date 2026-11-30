@@ -12,6 +12,7 @@ from services.multisig_service import (
     generate_user_keypair,
     create_multisig_address,
     check_deposit,
+    validate_refund_address,
 )
 import logging
 
@@ -22,6 +23,7 @@ router = APIRouter(prefix="/multisig", tags=["multisig"])
 class InitDepositRequest(BaseModel):
     collateral_sats: int
     user_pubkey: str  # User's BTC pubkey from their phone
+    refund_address: str  # Where collateral returns on repayment
 
 
 @router.post("/setup-keys")
@@ -79,6 +81,11 @@ async def create_deposit_address(
             detail="Minimum collateral is 100,000 sats"
         )
 
+    try:
+        refund = validate_refund_address(req.refund_address)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
     # Get or use provided pubkey
     user_pubkey = req.user_pubkey
     if not user_pubkey:
@@ -106,7 +113,7 @@ async def create_deposit_address(
 
     # Save to database — linked to user, not yet a loan
     existing = supabase.table("transactions")\
-        .select("id, status")\
+        .select("id, status, refund_address")\
         .eq("payment_hash", multisig["address"])\
         .eq("user_id", user["id"])\
         .eq("type", "multisig_deposit")\
@@ -119,16 +126,21 @@ async def create_deposit_address(
             "amount_sats": req.collateral_sats,
             "status": "pending",
             "payment_hash": multisig["address"],
+            "refund_address": refund,
         }).execute()
     elif existing.data[0]["status"] == "settled":
-        raise HTTPException(
-            status_code=409,
-            detail="This deposit address was already credited."
-        )
+        raise HTTPException(status_code=409, detail="This deposit address was already credited.")
     else:
-        supabase.table("transactions")\
-            .update({"amount_sats": req.collateral_sats})\
-            .eq("id", existing.data[0]["id"]).execute()
+        row = existing.data[0]
+        changes = {"amount_sats": req.collateral_sats}
+        if row.get("refund_address") != refund:
+            funded = await check_deposit(multisig["address"], 0)
+            if funded.get("error"):
+                raise HTTPException(status_code=503, detail="Cannot verify the address right now. Try again.")
+            if funded.get("balance_sats", 0) > 0:
+                raise HTTPException(status_code=409, detail="Bitcoin was already sent. The refund address is locked.")
+            changes["refund_address"] = refund
+        supabase.table("transactions").update(changes).eq("id", row["id"]).execute()
 
     # Save pubkey if not already stored
     supabase.table("users").update({

@@ -11,6 +11,7 @@ import { api } from '../services/api';
 export const DepositScreen = ({ navigation }: any) => {
   const [amountSats, setAmountSats] = useState('100000');
   const [pubkey, setPubkey] = useState('');
+  const [refund, setRefund] = useState('');
   const [address, setAddress] = useState('');
   const [network, setNetwork] = useState('');
   const [loading, setLoading] = useState(false);
@@ -41,11 +42,16 @@ export const DepositScreen = ({ navigation }: any) => {
       Alert.alert('Minimum deposit is 100,000 sats');
       return;
     }
+    if (!refund.trim()) {
+      Alert.alert('Enter the Bitcoin address where your collateral should be returned');
+      return;
+    }
     setLoading(true);
     try {
       const res = await api.post('/multisig/create-deposit-address', {
         collateral_sats: sats,
         user_pubkey: pubkey,
+        refund_address: refund.trim(),
       });
       setAddress(res.data.multisig_address);
       setNetwork(res.data.network);
@@ -112,6 +118,19 @@ export const DepositScreen = ({ navigation }: any) => {
                   <Text style={styles.suffix}>sats</Text>
                 </View>
               </View>
+              <View style={styles.card}>
+                <Text style={styles.label}>REFUND ADDRESS (WHERE YOUR BITCOIN RETURNS)</Text>
+                <TextInput
+                  style={styles.refundInput}
+                  value={refund}
+                  onChangeText={setRefund}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  placeholder="tb1q... (testnet)"
+                  placeholderTextColor={COLORS.text3}
+                />
+                <Text style={styles.hint}>Cannot be changed after you send Bitcoin. Double-check it.</Text>
+              </View>
               <TouchableOpacity
                 style={[styles.btn, (!pubkey || loading) && { opacity: 0.5 }]}
                 onPress={handleCreate}
@@ -172,6 +191,8 @@ const styles = StyleSheet.create({
   input: { flex: 1, fontSize: 22, fontWeight: '700', color: COLORS.text, padding: 12 },
   suffix: { fontSize: 11, color: COLORS.text3, paddingHorizontal: 12 },
   address: { fontSize: 13, color: COLORS.text, fontFamily: 'Courier', lineHeight: 20 },
+  refundInput: { backgroundColor: COLORS.bg3, borderWidth: 1, borderColor: COLORS.border, borderRadius: RADIUS.lg, padding: 12, color: COLORS.text, fontSize: 13 },
+  hint: { fontSize: 11, color: COLORS.text3, marginTop: 8 },
   btn: { backgroundColor: COLORS.orange, borderRadius: RADIUS.lg, padding: 16, alignItems: 'center', marginBottom: 10 },
   btnText: { color: '#000', fontWeight: '800', fontSize: 15 },
   secondaryBtn: { borderWidth: 1, borderColor: COLORS.border, borderRadius: RADIUS.lg, padding: 14, alignItems: 'center', marginBottom: 10 },
