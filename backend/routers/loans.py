@@ -115,19 +115,22 @@ async def request_loan(request: Request, req: LoanRequest, user=Depends(get_curr
             detail="You already have an active loan. Repay it first."
         )
 
-    # ATOMIC collateral lock — prevents race condition
-    lock_result = supabase.rpc("lock_collateral", {
-        "p_user_id": user["id"],
-        "p_amount": req.collateral_sats
-    }).execute()
+    # Claim one confirmed multisig deposit (atomic: one deposit backs one loan)
+    claim = supabase.rpc("claim_deposit", {"p_user_id": user["id"]}).execute()
+    if not claim.data or not claim.data[0].get("success"):
+        raise HTTPException(
+            status_code=400,
+            detail="No confirmed Bitcoin deposit available. Deposit and confirm first."
+        )
+    deposit = claim.data[0]
+    collateral_sats = int(deposit["amount_sats"])
+    claimed_tx = deposit["tx_id"]
 
-    if not lock_result.data or not lock_result.data[0].get("success"):
-        message = lock_result.data[0].get("message", "Insufficient collateral") if lock_result.data else "Insufficient collateral"
-        raise HTTPException(status_code=400, detail=message)
+    def release_claim():
+        supabase.table("transactions").update({"claimed": False}).eq("id", claimed_tx).execute()
 
-    # Calculate loan terms
     live_rate = await get_kes_to_sats()
-    kes_value = req.collateral_sats / live_rate
+    kes_value = collateral_sats / live_rate
     loan_kes = int(kes_value * LTV_RATIO)
     total_interest = int(loan_kes * (APR * req.term_days / 365))
     total_repayment_kes = loan_kes + total_interest
@@ -135,32 +138,35 @@ async def request_loan(request: Request, req: LoanRequest, user=Depends(get_curr
     due_date = str(date.today() + timedelta(days=req.term_days))
 
     if loan_kes < 1000:
-        raise HTTPException(
-            status_code=400,
-            detail="Minimum loan disbursement is KES 1,000"
-        )
+        release_claim()
+        raise HTTPException(status_code=400, detail="Minimum loan disbursement is KES 1,000")
 
-    # Create loan record
-    loan = supabase.table("loans").insert({
-        "user_id": user["id"],
-        "principal_sats": int(loan_kes * live_rate),
-        "collateral_sats": req.collateral_sats,
-        "disbursed_kes": loan_kes,
-        "total_repayment_kes": total_repayment_kes,
-        "total_repayment_sats": total_repayment_sats,
-        "total_interest_kes": total_interest,
-        "collateral_locked": True,
-        "interest_rate_apr": APR,
-        "ltv_ratio": LTV_RATIO,
-        "due_date": due_date,
-        "term_days": req.term_days,
-        "repaid_sats": 0,
-        "status": "active",
-    }).execute()
+    try:
+        loan = supabase.table("loans").insert({
+            "user_id": user["id"],
+            "principal_sats": int(loan_kes * live_rate),
+            "collateral_sats": collateral_sats,
+            "disbursed_kes": loan_kes,
+            "total_repayment_kes": total_repayment_kes,
+            "total_repayment_sats": total_repayment_sats,
+            "total_interest_kes": total_interest,
+            "collateral_locked": True,
+            "interest_rate_apr": APR,
+            "ltv_ratio": LTV_RATIO,
+            "due_date": due_date,
+            "term_days": req.term_days,
+            "repaid_sats": 0,
+            "status": "active",
+            "multisig_address": deposit["address"],
+            "refund_address": deposit["refund_address"],
+            "collateral_confirmed": True,
+        }).execute()
+    except Exception:
+        release_claim()
+        raise
 
     loan_id = loan.data[0]["id"]
 
-    # Disburse via M-Pesa
     try:
         stk = await initiate_stk_push(
             phone=req.mpesa_phone,
@@ -170,27 +176,23 @@ async def request_loan(request: Request, req: LoanRequest, user=Depends(get_curr
         supabase.table("loans").update({
             "mpesa_disbursement_ref": stk.get("CheckoutRequestID", "")
         }).eq("id", loan_id).execute()
-
-        logger.info(f"Loan {loan_id} disbursed KES {loan_kes} to {req.mpesa_phone}")
-
+        logger.info(f"Loan {loan_id} M-Pesa request sent for KES {loan_kes}")
     except Exception as e:
-        # M-Pesa failed — flag for manual review, do NOT silently ignore
         supabase.table("loans").update({
-            "status": "pending_disbursement"
+            "status": "cancelled", "collateral_locked": False
         }).eq("id", loan_id).execute()
-
-        logger.error(f"Loan {loan_id} M-Pesa disbursement failed: {str(e)}")
-
+        release_claim()
+        logger.error(f"Loan {loan_id} M-Pesa request failed: {str(e)}")
         raise HTTPException(
             status_code=503,
-            detail="Loan approved but M-Pesa disbursement failed. Our team will contact you within 24 hours to process your KES."
+            detail="Could not send your KES. Your collateral was not used. Please try again."
         )
 
     calculate_trust_score(user["id"])
 
     return {
         "loan_id": loan_id,
-        "collateral_locked_sats": req.collateral_sats,
+        "collateral_locked_sats": collateral_sats,
         "loan_amount_kes": loan_kes,
         "total_repayment_kes": total_repayment_kes,
         "total_interest_kes": total_interest,
